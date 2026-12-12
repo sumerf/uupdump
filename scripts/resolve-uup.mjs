@@ -110,12 +110,33 @@ function parseBoolean(value) {
 }
 
 async function getJson(url) {
-  const response = await fetch(url, {
-    headers: { "user-agent": "uup-auto-build/1.0" }
-  });
+  const maxAttempts = 5;
+  let response;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      response = await fetch(url, {
+        headers: { "user-agent": "uup-auto-build/1.0" },
+        signal: AbortSignal.timeout(30000)
+      });
+    } catch (error) {
+      if (attempt === maxAttempts) {
+        throw new Error(`UUP dump API request failed after ${maxAttempts} attempts: ${url}`, { cause: error });
+      }
+      const waitMs = 5000 * 2 ** (attempt - 1);
+      console.warn(`UUP dump API request failed (${error.message}); retrying in ${waitMs / 1000}s (${attempt}/${maxAttempts}).`);
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+      continue;
+    }
 
-  if (!response.ok) {
-    throw new Error(`Request failed ${response.status}: ${url}`);
+    if (response.ok) break;
+    const retryable = response.status === 429 || response.status >= 500;
+    if (!retryable || attempt === maxAttempts) {
+      throw new Error(`UUP dump API request failed ${response.status} after ${attempt} attempt(s): ${url}`);
+    }
+    await response.body?.cancel();
+    const waitMs = 5000 * 2 ** (attempt - 1);
+    console.warn(`UUP dump API returned ${response.status}; retrying in ${waitMs / 1000}s (${attempt}/${maxAttempts}).`);
+    await new Promise((resolve) => setTimeout(resolve, waitMs));
   }
 
   const json = await response.json();
